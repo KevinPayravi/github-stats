@@ -231,6 +231,64 @@ fn getBasicInfo(client: *HttpClient, arena: *std.heap.ArenaAllocator) !struct {
     };
 }
 
+/// Names of the non-fork repositories the user owns, collaborates on, or can
+/// access as an organization member.
+fn getAffiliatedRepos(
+    client: *HttpClient,
+    arena: *std.heap.ArenaAllocator,
+) !std.StringHashMap(void) {
+    std.log.info("Getting owned and member repositories...", .{});
+    var names: std.StringHashMap(void) = .init(arena.allocator());
+    var cursor: ?[]const u8 = null;
+    while (true) {
+        const response = try client.graphql(
+            \\query ($cursor: String) {
+            \\  viewer {
+            \\    repositories(first: 100, isFork: false, after: $cursor) {
+            \\      pageInfo {
+            \\        hasNextPage
+            \\        endCursor
+            \\      }
+            \\      nodes {
+            \\        nameWithOwner
+            \\      }
+            \\    }
+            \\  }
+            \\}
+        , .{ .cursor = cursor });
+        defer client.allocator.free(response.body);
+        if (response.status != .ok) {
+            std.log.err(
+                "Failed to get owned and member repositories ({?s})",
+                .{response.status.phrase()},
+            );
+            return error.RequestFailed;
+        }
+        const page = (try std.json.parseFromSliceLeaky(
+            struct { data: struct { viewer: struct { repositories: struct {
+                pageInfo: struct {
+                    hasNextPage: bool,
+                    endCursor: ?[]const u8,
+                },
+                nodes: []?struct { nameWithOwner: []const u8 },
+            } } } },
+            arena.allocator(),
+            response.body,
+            .{ .ignore_unknown_fields = true, .allocate = .alloc_always },
+        )).data.viewer.repositories;
+
+        for (page.nodes) |node| {
+            if (node) |repo| {
+                try names.put(repo.nameWithOwner, {});
+            }
+        }
+        if (!page.pageInfo.hasNextPage) {
+            return names;
+        }
+        cursor = page.pageInfo.endCursor;
+    }
+}
+
 fn getReposByYear(
     context: struct {
         allocator: std.mem.Allocator,
@@ -239,6 +297,7 @@ fn getReposByYear(
         user: []const u8,
         result: *Statistics,
         seen: *std.StringHashMap(bool),
+        affiliated: *const std.StringHashMap(void),
         repositories: *std.ArrayList(Repository),
     },
     year: usize,
@@ -386,6 +445,13 @@ fn getReposByYear(
             );
             continue;
         }
+        if (!context.affiliated.contains(raw_repo.nameWithOwner)) {
+            std.log.debug(
+                "Skipping {s} (not owned or member)",
+                .{raw_repo.nameWithOwner},
+            );
+            continue;
+        }
         var repository = Repository{
             .name = try context.allocator.dupe(u8, raw_repo.nameWithOwner),
             .stars = raw_repo.stargazerCount,
@@ -521,6 +587,8 @@ fn getRepos(
         }
     }
 
+    const affiliated = try getAffiliatedRepos(client, arena);
+
     for (info.years) |year| {
         try getReposByYear(.{
             .allocator = allocator,
@@ -529,6 +597,7 @@ fn getRepos(
             .user = info.user,
             .result = &result,
             .seen = &seen,
+            .affiliated = &affiliated,
             .repositories = &repositories,
         }, year, 0, 12);
     }
