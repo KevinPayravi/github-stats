@@ -29,30 +29,26 @@ jobs:
       run: |
         zig build
 
-    - name: Checkout history branch
-      run: |
-        git config --global user.name "jstrieb/github-stats"
-        git config --global user.email "github-stats[bot]@jstrieb.github.io"
-        # Push generated files to the generated branch
-        git pull
-        git checkout generated || git checkout -b generated
-
     - name: Generate images
       run: |
         ./zig-out/bin/github-stats
       env:
         ACCESS_TOKEN: ${{ secrets.ACCESS_TOKEN }}
         EXCLUDE_REPOS: ${{ secrets.EXCLUDE_REPOS }}
-        EXCLUDE_LANGS: ${{ secrets.EXCLUDE_LANGS }}
+        EXCLUDE_LANGS: ${{ vars.EXCLUDED_LANGS }}
         EXCLUDE_PRIVATE: "false"
         SILENT: "true"
         # TODO: Remove this when they get their API working again
         # https://github.com/orgs/community/discussions/192970
         MAX_RETRIES: 5
+        OVERVIEW_OUTPUT_FILE: generated/overview.svg
+        LANGUAGES_OUTPUT_FILE: generated/languages.svg
 
     - name: Commit to the repo
       run: |
-        git add .
+        git config --global user.name "jstrieb/github-stats"
+        git config --global user.email "github-stats[bot]@jstrieb.github.io"
+        git add generated
         # Force the build to succeed, even if no files were changed
         git commit -m 'Update generated files' || true
-        git push --set-upstream origin generated
+        git push
